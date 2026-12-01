@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Live Event Notifier</title>
+  <link rel="manifest" href="/manifest.json" />
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0f172a; color: #f8fafc; max-width: 640px; margin: 0 auto; padding: 20px; }
+    .card { background: #1e293b; border-radius: 12px; padding: 18px; margin-bottom: 16px; }
+    input, button { width: 100%; padding: 11px; border-radius: 8px; border: none; margin-top: 8px; box-sizing: border-box; font-size: 15px; }
+    input { background: #0f172a; color: #fff; border: 1px solid #334155; }
+    button { background: #2563eb; color: #fff; font-weight: 600; cursor: pointer; }
+    button.secondary { background: #334155; }
+    button.danger { background: #dc2626; width: auto; padding: 6px 12px; font-size: 13px; }
+    .badge { display: inline-block; padding: 3px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; }
+    .watching { background: #0284c7; }
+    .triggered { background: #16a34a; }
+    .meta { color: #94a3b8; font-size: 13px; margin-top: 6px; }
+    a { color: #60a5fa; }
+  </style>
+</head>
+<body>
+  <h2>Live Event Notifier</h2>
+
+  <div class="card">
+    <button id="enableBtn">1. Enable Push Notifications</button>
+    <button id="testBtn" class="secondary">Send Test Notification</button>
+    <p id="status" class="meta">Notifications not enabled yet.</p>
+  </div>
+
+  <div class="card">
+    <h3>Add New Live Watch</h3>
+    <input id="query" placeholder="Topic (e.g., Lok Sabha Delimitation Bill)" />
+    <input id="keywords" placeholder="Trigger words (e.g., voting begins, voting underway, passed)" />
+    <button id="addBtn">Start Watching</button>
+  </div>
+
+  <div id="alertsList"></div>
+
+  <script>
+    const statusEl = document.getElementById("status");
+
+    function urlBase64ToUint8Array(base64String) {
+      const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+      const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+      const rawData = atob(base64);
+      return Uint8Array.from([...rawData].map((c) => c.charCodeAt(0)));
+    }
+
+    async function enablePush() {
+      if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+        statusEl.textContent = "Push notifications are not supported in this browser.";
+        return;
+      }
+
+      const permission = await Notification.requestPermission();
+      if (permission !== "granted") {
+        statusEl.textContent = "Notification permission denied.";
+        return;
+      }
+
+      const reg = await navigator.serviceWorker.register("/sw.js");
+      await navigator.serviceWorker.ready;
+
+      const { publicKey } = await fetch("/api/vapid-public-key").then((r) => r.json());
+      const sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(publicKey),
+      });
+
+      await fetch("/api/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(sub),
+      });
+
+      statusEl.textContent = "Push notifications enabled on this device!";
+    }
+
+    async function loadAlerts() {
+      const alerts = await fetch("/api/alerts").then((r) => r.json());
+      const container = document.getElementById("alertsList");
+      container.innerHTML = alerts.map((a) => `
+        <div class="card">
+          <span class="badge ${a.active ? "watching" : "triggered"}">
+            ${a.active ? "WATCHING LIVE" : "TRIGGERED"}
+          </span>
+          <h4 style="margin: 8px 0 4px;">${a.query}</h4>
+          <div class="meta">Triggers: ${a.keywords.join(", ")}</div>
+          <div class="meta">Last checked: ${a.lastChecked || "Checking..."}</div>
+          ${a.matchedHeadline ? `<p><a href="${a.matchedUrl}" target="_blank">${a.matchedHeadline}</a></p>` : ""}
+          <button class="danger" onclick="deleteAlert('${a.id}')">Remove</button>
+        </div>
+      `).join("");
+    }
+
+    async function deleteAlert(id) {
+      await fetch(`/api/alerts/${id}`, { method: "DELETE" });
+      loadAlerts();
+    }
+
+    document.getElementById("enableBtn").onclick = enablePush;
+    document.getElementById("testBtn").onclick = () => fetch("/api/test-notification", { method: "POST" });
+    document.getElementById("addBtn").onclick = async () => {
+      const query = document.getElementById("query").value;
+      const keywords = document.getElementById("keywords").value;
+      if (!query || !keywords) return alert("Enter both a topic and trigger keywords.");
+      await fetch("/api/alerts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query, keywords }),
+      });
+      document.getElementById("query").value = "";
+      document.getElementById("keywords").value = "";
+      loadAlerts();
+    };
+
+    loadAlerts();
+    setInterval(loadAlerts, 15000);
+  </script>
+</body>
+</html>
